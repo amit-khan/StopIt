@@ -214,10 +214,15 @@ class ForceStopAccessibilityService : AccessibilityService() {
             if (roots.isEmpty()) return ForceStopActionResult.NONE
 
             try {
+                val dialogMarkersByRoot = BooleanArray(roots.size)
+
                 // PHASE 1A: Ultra-fast ID check for standard confirmation dialog positive buttons across all roots
-                for (root in roots) {
+                for (index in roots.indices) {
+                    val root = roots[index]
                     try {
-                        if (tryClickPositiveButtonById(root)) {
+                        val rootHasDialogMarkers = hasDialogMarkers(root)
+                        dialogMarkersByRoot[index] = rootHasDialogMarkers
+                        if (tryClickPositiveButtonById(root, rootHasDialogMarkers)) {
                             lastConfirmedPackage = targetPackage
                             lastConfirmationClickTimeMs = System.currentTimeMillis()
                             return ForceStopActionResult.CONFIRMATION_CLICKED
@@ -227,9 +232,10 @@ class ForceStopAccessibilityService : AccessibilityService() {
 
                 // PHASE 1B + 2: Single-pass combined dialog detection & fallback positive-button scan
                 var dialogDetected = false
-                for (root in roots) {
+                for (index in roots.indices) {
+                    val root = roots[index]
                     try {
-                        when (inspectAndHandleConfirmationDialog(root)) {
+                        when (inspectAndHandleConfirmationDialog(root, dialogMarkersByRoot[index])) {
                             DialogScanResult.CLICKED -> {
                                 lastConfirmedPackage = targetPackage
                                 lastConfirmationClickTimeMs = System.currentTimeMillis()
@@ -460,8 +466,10 @@ class ForceStopAccessibilityService : AccessibilityService() {
             text == "확인" || text == "確定" || text == "确定"
     }
 
-    private fun tryClickPositiveButtonById(root: AccessibilityNodeInfo): Boolean {
-        val rootHasDialogMarkers = hasDialogMarkers(root)
+    private fun tryClickPositiveButtonById(
+        root: AccessibilityNodeInfo,
+        rootHasDialogMarkers: Boolean
+    ): Boolean {
         for (id in POSITIVE_BUTTON_IDS) {
             val nodes = root.findAccessibilityNodeInfosByViewId(id)
             for (node in nodes) {
@@ -484,8 +492,11 @@ class ForceStopAccessibilityService : AccessibilityService() {
         return false
     }
 
-    private fun inspectAndHandleConfirmationDialog(root: AccessibilityNodeInfo): DialogScanResult {
-        var hasDialogContent = hasDialogMarkers(root)
+    private fun inspectAndHandleConfirmationDialog(
+        root: AccessibilityNodeInfo,
+        initialHasDialogMarkers: Boolean
+    ): DialogScanResult {
+        var hasDialogContent = initialHasDialogMarkers
 
         // Single bounded traversal to detect dialog markers and locate fallback positive button
         val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()

@@ -62,7 +62,7 @@ class AppRepository(
             val launchableApps = packageManager.queryIntentActivities(mainIntent, 0)
             val launchablePackages = launchableApps.mapNotNull { it.activityInfo?.packageName }.toSet()
 
-            val installedApps = packageManager.getInstalledApplications(PackageManager.GET_META_DATA)
+            val installedApps = packageManager.getInstalledApplications(0)
             val result = mutableListOf<AppInfoItem>()
 
             for (appInfo in installedApps) {
@@ -130,7 +130,7 @@ class AppRepository(
     suspend fun getNonWhitelistedApps(whitelistedPackages: Set<String>): List<AppInfoItem> =
         withContext(Dispatchers.IO) {
             val ownPackage = context.packageName
-            val installedApps = packageManager.getInstalledApplications(PackageManager.GET_META_DATA)
+            val installedApps = packageManager.getInstalledApplications(0)
             val nonWhitelisted = mutableListOf<AppInfoItem>()
 
             for (appInfo in installedApps) {
@@ -231,20 +231,24 @@ class AppRepository(
      * Queries accurate cache size for a package using StorageStatsManager.
      */
     fun getAppCacheBytes(packageName: String): Long? {
-        if (!isUsageAccessGranted()) return null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !isUsageAccessGranted()) return null
+        val storageStatsManager = context.getSystemService(Context.STORAGE_STATS_SERVICE) as? StorageStatsManager
+            ?: return null
+        return queryAppCacheBytes(storageStatsManager, packageName, Process.myUserHandle())
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.O)
+    private fun queryAppCacheBytes(
+        storageStatsManager: StorageStatsManager,
+        packageName: String,
+        userHandle: android.os.UserHandle
+    ): Long? {
         return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val storageStatsManager = context.getSystemService(Context.STORAGE_STATS_SERVICE) as? StorageStatsManager
-                    ?: return null
-                val stats = storageStatsManager.queryStatsForPackage(
-                    StorageManager.UUID_DEFAULT,
-                    packageName,
-                    Process.myUserHandle()
-                )
-                stats.cacheBytes
-            } else {
-                null
-            }
+            storageStatsManager.queryStatsForPackage(
+                StorageManager.UUID_DEFAULT,
+                packageName,
+                userHandle
+            ).cacheBytes
         } catch (e: Exception) {
             null
         }
@@ -261,11 +265,15 @@ class AppRepository(
 
     suspend fun populateCacheSizes(apps: List<AppInfoItem>): List<AppInfoItem> =
         withContext(Dispatchers.IO) {
-            if (!isUsageAccessGranted()) {
+            if (apps.isEmpty() || Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !isUsageAccessGranted()) {
                 return@withContext apps
             }
+            val storageStatsManager = context.getSystemService(Context.STORAGE_STATS_SERVICE) as? StorageStatsManager
+                ?: return@withContext apps
+            val userHandle = Process.myUserHandle()
+
             apps.map { app ->
-                val cacheBytes = getAppCacheBytes(app.packageName)
+                val cacheBytes = queryAppCacheBytes(storageStatsManager, app.packageName, userHandle)
                 if (cacheBytes != null) {
                     app.copy(
                         cacheSizeBytes = cacheBytes,
